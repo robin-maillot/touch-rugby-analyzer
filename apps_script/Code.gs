@@ -6,7 +6,8 @@ const CONTROL_SHEET_ID  = '1Km2QtYOKLW-HQudHcfvjEksAZykBbIFKhl4AuA-AEIo';
 const VALID_ROLES     = new Set(['viewer', 'staff', 'admin', 'tester']);
 // 'tester' (e.g. the beta_tester account) reaches the Viewer Game and nothing
 // else: it may only read the game list and event rows it needs for the quiz.
-const TESTER_ACTIONS  = new Set(['whoami', 'list', 'all', 'version']);   // reads; its one write is save_flag
+const TESTER_ACTIONS  = new Set(['whoami', 'list', 'all', 'version', 'leaderboard']);   // reads; its only writes are save_flag and save_score
+const TESTER_WRITES   = new Set(['save_flag', 'save_score']);
 const GROUPS_SHEET    = '_groups';     // reserved tab name for group access table
 const METADATA_SHEET  = '_metadata';   // reserved tab name for game metadata
 const LIVE_SHEET      = '_live';       // reserved tab name for live game state
@@ -18,6 +19,11 @@ const ADMIN_SHEETS    = [GROUPS_SHEET, METADATA_SHEET, LIVE_SHEET];
 // every account's playlists in one editable grid buys nothing.
 // Viewer Game flags: an append-only log of clips a player reported as unusable or
 // as having the wrong answer. Never edits game data — an admin reviews each one.
+// Viewer Game scores: one row per finished run, aggregated into the leaderboard.
+const SCORES_SHEET     = '_scores';
+const SCORE_HEADERS    = ['Score Id', 'Played At', 'Player', 'Group', 'Role', 'Correct', 'Total', 'Types', 'Seconds Before', 'Seconds After'];
+const SCORE_MAX_TOTAL  = 100;     // the quiz offers at most this many clips per run
+const SCORE_MIN_ANSWERS = 10;     // answers before a player is ranked
 const FLAGS_SHEET      = '_flags';
 const FLAG_HEADERS     = ['Flag Id', 'Flagged At', 'Flagged By', 'Role', 'Game', 'Time', 'Game Secs', 'Event Type', 'Event Name', 'Question', 'Reason', 'Current Answer', 'Proposed Answer', 'Comment', 'Status', 'Reviewed At'];
 const FLAG_REASONS     = new Set(['unusable', 'wrong_answer']);
@@ -129,6 +135,45 @@ function readFlags() {
     out.push(f);
   }
   return out;
+}
+
+// ── Score helpers ──────────────────────────────────────────────
+// The _scores tab, created on first use; plain-text cells + sheetSafe, as for flags.
+function scoresSheet() {
+  const ss = SpreadsheetApp.openById(CONTROL_SHEET_ID);
+  let sh = ss.getSheetByName(SCORES_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(SCORES_SHEET);
+    sh.appendRow(SCORE_HEADERS);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+// Per-player totals for the leaderboard. Computed here so the page never sees
+// the groups or roles behind a score, only names and numbers. Players with fewer
+// than SCORE_MIN_ANSWERS answers are listed but not ranked, so one lucky 1/1
+// cannot sit on top.
+function buildLeaderboard() {
+  const values = scoresSheet().getDataRange().getDisplayValues();
+  const h = values[0].map(x => String(x).trim()), ci = n => h.indexOf(n);
+  const pi = ci('Player'), ki = ci('Correct'), ti = ci('Total'), ai = ci('Played At');
+  const by = {};
+  for (let i = 1; i < values.length; i++) {
+    const name = String(values[i][pi] || '').trim(), correct = Number(values[i][ki]), total = Number(values[i][ti]);
+    if (!name || !isFinite(correct) || !isFinite(total) || total < 1) continue;
+    const key = name.toLowerCase();
+    const p = by[key] || (by[key] = { name, runs: 0, correct: 0, total: 0, best: null, last: '' });
+    p.runs++; p.correct += correct; p.total += total;
+    p.last = String(values[i][ai] || '') > p.last ? String(values[i][ai] || '') : p.last;
+    // Best run: highest accuracy, longer runs first on a tie.
+    if (!p.best || correct / total > p.best.correct / p.best.total ||
+        (correct / total === p.best.correct / p.best.total && total > p.best.total)) p.best = { correct, total };
+  }
+  const players = Object.keys(by).map(k => by[k]);
+  players.forEach(p => { p.accuracy = p.correct / p.total; p.ranked = p.total >= SCORE_MIN_ANSWERS; });
+  players.sort((a, b) => (b.ranked - a.ranked) || (b.accuracy - a.accuracy) || (b.total - a.total) || a.name.localeCompare(b.name));
+  return { minAnswers: SCORE_MIN_ANSWERS, players };
 }
 
 // ── Playlist helpers ───────────────────────────────────────────
@@ -765,6 +810,12 @@ function doGet(e) {
       return json({ ok: true, playlists: mine });
     }
 
+    // action=leaderboard → per-player Viewer Game totals. Any signed-in role,
+    // testers included; never cached, the tab is small.
+    if (e.parameter.action === 'leaderboard') {
+      return json(Object.assign({ ok: true }, buildLeaderboard()));
+    }
+
     // action=list_flags → every Viewer Game flag, newest last (admin only, never cached).
     if (e.parameter.action === 'list_flags') {
       if (auth.role !== 'admin') return json({ ok: false, error: 'Admin access required.' });
@@ -905,7 +956,7 @@ function doPost(e) {
     if (!auth) {
       return json({ ok: false, error: 'Unauthorized' });
     }
-    if (auth.role === 'tester' && data.action !== 'save_flag') return json({ ok: false, error: 'Not available for this account.' });
+    if (auth.role === 'tester' && !TESTER_WRITES.has(data.action)) return json({ ok: false, error: 'Not available for this account.' });
     // Non-admin writers have their group auto-stamped onto the game's metadata
     // row (lazily creating the row + Groups column as needed). Admins skip this
     // — they should set Groups explicitly via backfill.
@@ -933,6 +984,25 @@ function doPost(e) {
       const r = sh.getLastRow() + 1;
       sh.getRange(r, 1, 1, row.length).setNumberFormat('@').setValues([row]);
       return json({ ok: true, id });
+    }
+
+    // action=save_score → log one finished run. Any signed-in role. The client
+    // reports its own result, so the checks are sanity limits, not proof: whole
+    // numbers, correct <= total <= SCORE_MAX_TOTAL. The caller's secret is never stored.
+    if (data.action === 'save_score') {
+      const correct = Number(data.correct), total = Number(data.total);
+      if (!Number.isInteger(correct) || !Number.isInteger(total) || total < 1 || total > SCORE_MAX_TOTAL || correct < 0 || correct > total) {
+        return json({ ok: false, error: 'Bad score.' });
+      }
+      const player = String(data.player == null ? '' : data.player).replace(/\s+/g, ' ').trim().slice(0, 30);
+      if (!player) return json({ ok: false, error: 'A score needs a player name.' });
+      const cut = v => sheetSafe(String(v == null ? '' : v).trim().slice(0, 100));
+      const num = v => { const n = parseInt(v, 10); return isFinite(n) ? String(Math.min(120, Math.max(0, n))) : ''; };
+      const row = [Utilities.getUuid(), new Date().toISOString(), sheetSafe(player), auth.group || '', auth.role,
+        String(correct), String(total), cut(data.types), num(data.pre), num(data.post)];
+      const sh = scoresSheet();
+      sh.getRange(sh.getLastRow() + 1, 1, 1, row.length).setNumberFormat('@').setValues([row]);
+      return json({ ok: true });
     }
 
     // action=update_flag_status → admin marks a flag open / resolved / dismissed.
