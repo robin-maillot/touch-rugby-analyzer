@@ -130,6 +130,10 @@
   <section id="setup" class="view card">
     <h2>What do you want to guess?</h2>
     <div class="row">
+      <label for="playerName">Your name</label>
+      <input type="text" id="playerName" maxlength="30" placeholder="shown on the leaderboard" autocomplete="nickname" style="width:220px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:6px 8px;font-size:0.95rem">
+    </div>
+    <div class="row">
       <label><input type="checkbox" id="typeTry" checked> Try <span class="count" id="cntTry"></span></label>
       <label><input type="checkbox" id="typePen"> Penalty <span class="count" id="cntPen"></span></label>
       <label title="A touch or turnover that was tagged with the move being run"><input type="checkbox" id="typeMove"> Touch / turnover (move) <span class="count" id="cntMove"></span></label>
@@ -151,6 +155,7 @@
       <label><input type="checkbox" id="allowReplay" checked> Allow replay before answering</label>
     </div>
     <div class="actions"><button class="btn btn-primary" id="startBtn" disabled>Loading events…</button>
+      <button class="btn" id="boardBtn">🏆 Leaderboard</button>
       <button class="btn" id="flagsBtn" hidden>🚩 View flags</button></div>
     <p class="note" id="setupNote"></p>
     <p class="note">Each clip plays once, around the event. Then pick what it was — the move for a try, the reason for a penalty.</p>
@@ -188,11 +193,21 @@
   <section id="result" class="view card" hidden>
     <div class="score" id="scoreLine"></div>
     <p class="note" id="scoreNote"></p>
+    <p class="note" id="saveNote"></p>
     <div id="wrongWrap"></div>
     <div class="actions" style="margin-top:18px">
       <button class="btn btn-primary" id="againBtn">Play again</button>
+      <button class="btn" id="boardBtn2">🏆 Leaderboard</button>
       <a class="btn" href="index.html" style="text-decoration:none">Menu</a>
     </div>
+  </section>
+
+  <!-- ── Leaderboard ───────────────────────────────────── -->
+  <section id="board" class="view card" hidden>
+    <h2>🏆 Leaderboard</h2>
+    <div class="row"><button class="btn" id="boardRefresh">↻ Refresh</button><button class="btn" id="boardBack">← Back</button></div>
+    <p class="note" id="boardNote"></p>
+    <div id="boardTable"></div>
   </section>
 
   <!-- ── Flags (admin) ─────────────────────────────────── -->
@@ -321,20 +336,25 @@ async function load() {
 }
 
 // ── Quiz state ──────────────────────────────────────────────────
-let sound = true;
+let sound = true, playerNameUsed = '', typesUsed = '';
 let skipped = new Set();   // events swapped out as unusable — never offered again
 let clips = [], idx = 0, results = [], allowReplay = true;
 let player = null, curVideo = null, poll = null, answered = false;
 
-function show(view) { ['setup', 'quiz', 'result', 'flags'].forEach(v => $(v).hidden = v !== view); }
+function show(view) { ['setup', 'quiz', 'result', 'flags', 'board'].forEach(v => $(v).hidden = v !== view); }
 
 function start() {
+  const name = $('playerName').value.replace(/\s+/g, ' ').trim();
+  if (!name) { $('setupNote').textContent = 'Enter your name first — it goes on the leaderboard.'; $('setupNote').className = 'note warn'; $('playerName').focus(); return; }
+  try { localStorage.setItem('tr.vg.name', name); } catch (e) {}
+  playerNameUsed = name;
   const want = Math.max(1, parseInt($('nVideos').value, 10) || 10);
   clips = shuffle(eligible()).slice(0, want);
   allowReplay = $('allowReplay').checked;
   PRE  = TR.player.clampWindow($('preSecs').value, 15);
   POST = TR.player.clampWindow($('postSecs').value, 5);
   skipped = new Set();
+  typesUsed = [$('typeTry').checked && 'Try', $('typePen').checked && 'Penalty', $('typeMove').checked && 'Touch/turnover move'].filter(Boolean).join(', ');
   sound = $('sound').checked;
   idx = 0; results = [];
   show('quiz');
@@ -487,6 +507,47 @@ function showResult() {
         `<td>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">Watch</a>` : ''}</td></tr>`;
     }).join('') + '</tbody></table>' : '';
   show('result');
+  saveScore(good, results.length);
+}
+
+// Sends this run to the _scores sheet. The page reports its own result, so the
+// leaderboard is trust-based — fine for a beta, not for prizes.
+let pendingScore = null;
+async function saveScore(correct, total) {
+  const note = $('saveNote');
+  if (!total) { note.textContent = ''; pendingScore = null; return; }
+  pendingScore = { correct, total };
+  note.textContent = 'Saving to the leaderboard…';
+  try {
+    const r = await TR.postJson(TR.APPS_SCRIPT_URL, { secret: TR.secret(), action: 'save_score', player: playerNameUsed,
+      correct, total, types: typesUsed, pre: PRE, post: POST });
+    if (!r.ok) throw new Error(r.error || 'refused');
+    pendingScore = null;
+    note.textContent = `Saved for ${playerNameUsed} ✓`;
+  } catch (err) {
+    note.innerHTML = `Could not save this score (${esc(err.message)}). <a href="#" id="retrySave">Try again</a>`;
+    $('retrySave').onclick = ev => { ev.preventDefault(); saveScore(correct, total); };
+  }
+}
+
+// ── Leaderboard ─────────────────────────────────────────────────
+async function loadBoard() {
+  $('boardNote').textContent = 'Loading…'; $('boardTable').innerHTML = '';
+  try {
+    const r = await fetch(`${TR.APPS_SCRIPT_URL}?secret=${TR.enc(TR.secret())}&action=leaderboard`, { cache: 'no-store' }).then(x => x.json());
+    if (!r.ok) throw new Error(r.error);
+    const me = (playerNameUsed || $('playerName').value || '').trim().toLowerCase();
+    let rank = 0;
+    $('boardNote').textContent = r.players.length ? `Ranked by overall accuracy once a player has ${r.minAnswers} answers.` : 'No scores yet — be the first.';
+    $('boardTable').innerHTML = r.players.length ? '<table><thead><tr><th>#</th><th>Player</th><th>Accuracy</th><th>Correct</th><th>Best run</th><th>Runs</th></tr></thead><tbody>' +
+      r.players.map(p => {
+        if (p.ranked) rank++;
+        const mine = p.name.toLowerCase() === me;
+        return `<tr${mine ? ' class="sel"' : ''}><td>${p.ranked ? (rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : rank) : '–'}</td>` +
+          `<td>${esc(p.name)}${mine ? ' <span class="count">(you)</span>' : ''}${p.ranked ? '' : '<br><span class="count">needs ' + r.minAnswers + ' answers</span>'}</td>` +
+          `<td>${Math.round(p.accuracy * 100)}%</td><td>${p.correct} / ${p.total}</td><td>${p.best ? p.best.correct + ' / ' + p.best.total : ''}</td><td>${p.runs}</td></tr>`;
+      }).join('') + '</tbody></table>' : '';
+  } catch (err) { $('boardNote').textContent = 'Could not load the leaderboard: ' + err.message; }
 }
 
 
@@ -700,6 +761,12 @@ $('flagsBtn').onclick = () => { show('flags'); $('flagDetail').hidden = true; se
 $('flagsBack').onclick = () => { closeFlagPlayer(); show('setup'); };
 $('flagsRefresh').onclick = loadFlags;
 $('flagFilter').onchange = renderFlags;
+let boardFrom = 'setup';   // where Back returns to
+$('boardBtn').onclick  = () => { boardFrom = 'setup';  show('board'); loadBoard(); };
+$('boardBtn2').onclick = () => { boardFrom = 'result'; show('board'); loadBoard(); };
+$('boardBack').onclick = () => show(boardFrom);
+$('boardRefresh').onclick = loadBoard;
+try { $('playerName').value = localStorage.getItem('tr.vg.name') || ''; } catch (e) {}
 $('againBtn').onclick = () => { show('setup'); refreshSetup(); };
 ['typeTry', 'typePen', 'typeMove', 'nVideos'].forEach(id => $(id).addEventListener('input', refreshSetup));
 load();
