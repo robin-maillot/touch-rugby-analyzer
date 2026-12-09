@@ -148,7 +148,7 @@
       <label for="preSecs">Seconds before</label>
       <input type="number" id="preSecs" min="0" max="120" value="15">
       <label for="postSecs" style="margin-left:14px">after</label>
-      <input type="number" id="postSecs" min="0" max="120" value="5">
+      <input type="number" id="postSecs" min="0" max="120" value="3">
     </div>
     <div class="row">
       <label><input type="checkbox" id="sound" checked> Sound on</label>
@@ -252,7 +252,7 @@
 <script>
 TR.auth('admin', { allow: ['tester'] });
 
-let PRE = 15, POST = 5;               // seconds of footage before / after the event (set at start)
+let PRE = 15, POST = 3;               // seconds of footage before / after the event (set at start)
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = id => document.getElementById(id);
 const LS = {
@@ -373,7 +373,7 @@ function start() {
   for (const e of shuffle(eligible())) { if (clips.length >= want) break; if (!seen.has(evKey(e))) { seen.add(evKey(e)); clips.push(e); } }
   allowReplay = $('allowReplay').checked;
   PRE  = TR.player.clampWindow($('preSecs').value, 15);
-  POST = TR.player.clampWindow($('postSecs').value, 5);
+  POST = TR.player.clampWindow($('postSecs').value, 3);
   skipped = new Set();
   typesUsed = [$('typeTry').checked && 'Try', $('typePen').checked && 'Penalty', $('typeTurn').checked && 'Turnover', $('typeMove').checked && 'Touch/turnover move'].filter(Boolean).join(', ');
   sound = $('sound').checked;
@@ -659,7 +659,7 @@ function closeFlagPlayer() { if (fplayer) { fplayer.destroy(); fplayer = null; }
 function openFlagDetail(id) {
   const f = flagList.find(x => x['Flag Id'] === id); if (!f) return;
   selFlag = id; renderFlags();
-  const m = meta[f['Game']], pre = TR.player.clampWindow($('preSecs').value, 15), post = TR.player.clampWindow($('postSecs').value, 5);
+  const m = meta[f['Game']], pre = TR.player.clampWindow($('preSecs').value, 15), post = TR.player.clampWindow($('postSecs').value, 3);
   $('flagDetail').hidden = false;
   closeFlagPlayer();
   if (m && TR.extractVideoId(m.youtubelink)) {
