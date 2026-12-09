@@ -310,9 +310,15 @@ function ingest(rows) {
   });
 }
 
+// Clips this device has flagged never come back, in this run or the next.
+let flaggedKeys = new Set();
+try { flaggedKeys = new Set(JSON.parse(localStorage.getItem('tr.vg.flagged') || '[]')); } catch (e) {}
+const rememberFlagged = k => { flaggedKeys.add(k); try { localStorage.setItem('tr.vg.flagged', JSON.stringify([...flaggedKeys].slice(-500))); } catch (e) {} };
+const videoOf = e => TR.extractVideoId((meta[e.game] || {}).youtubelink) || e.game;
+
 function eligible() {
   const on = { try: $('typeTry').checked, pen: $('typePen').checked, turn: $('typeTurn').checked, move: $('typeMove').checked };
-  return pool.filter(e => on[e.kind]);
+  return pool.filter(e => on[e.kind] && !flaggedKeys.has(evKey(e)));
 }
 function refreshSetup() {
   $('cntTry').textContent = `(${pool.filter(e => e.kind === 'try').length} with video)`;
@@ -486,20 +492,25 @@ function replaceClip() {
 
 // Takes the current clip out of the quiz (and its score, if already answered)
 // and puts an unseen one in its place — or just shortens the quiz if none is left.
-function dropCurrent() {
+function dropCurrent(flagged) {
   stopPoll();
   try { player && player.pause(); } catch (e) {}
   const gone = clips[idx];
   results = results.filter(r => r.ev !== gone);
   skipped.add(gone);
+  if (flagged) rememberFlagged(evKey(gone));
   const used = new Set(clips.map(evKey));
-  const fresh = shuffle(eligible().filter(e => !used.has(evKey(e)) && ![...skipped].some(k => evKey(k) === evKey(e))))[0];
+  const unseen = shuffle(eligible().filter(e => !used.has(evKey(e)) && ![...skipped].some(k => evKey(k) === evKey(e))));
+  // A different video first (the one just dropped may be the problem); the same game only if nothing else is left.
+  const fresh = unseen.find(e => videoOf(e) !== videoOf(gone)) || unseen[0];
   if (fresh) clips[idx] = fresh;
   else {
     clips.splice(idx, 1);
     if (idx >= clips.length) { showResult(); return; }
+    noSpare = true;
   }
   playClip();
+  if (noSpare) { $('status').textContent = 'No other clip left to swap in — this run is one shorter.'; noSpare = false; }
 }
 
 function next() {
@@ -575,7 +586,7 @@ const questionOf = ev => ev.kind === 'try' ? 'Which move was this try scored fro
   : ev.kind === 'turn' ? 'What kind of turnover was this?'
   : ev.kind === 'move' ? `Which move was being run when this ended in a ${ev.type === 'Touch' ? 'touch' : 'turnover'}?`
   : `What was the ${ev.type === 'Penalty Attack' ? 'attack' : 'defence'} penalty for?`;
-let flagResume = false;
+let flagResume = false, noSpare = false;
 
 function openFlag() {
   const ev = clips[idx]; if (!ev) return;
@@ -613,7 +624,7 @@ async function sendFlag() {
     return;
   }
   flagResume = false; closeFlag(false);
-  dropCurrent();
+  dropCurrent(true);
 }
 
 // ── Flags view (admin) ──────────────────────────────────────────
