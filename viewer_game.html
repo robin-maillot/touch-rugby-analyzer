@@ -137,6 +137,7 @@
     <div class="row">
       <label><input type="checkbox" id="typeTry" checked> Try <span class="count" id="cntTry"></span></label>
       <label><input type="checkbox" id="typePen"> Penalty <span class="count" id="cntPen"></span></label>
+      <label title="Turnovers, guessing the type (not 6th Touch or Other)"><input type="checkbox" id="typeTurn"> Turnover <span class="count" id="cntTurn"></span></label>
       <label title="A touch or turnover that was tagged with the move being run"><input type="checkbox" id="typeMove"> Touch / turnover (move) <span class="count" id="cntMove"></span></label>
     </div>
     <div class="row">
@@ -269,11 +270,16 @@ let pool = [];            // every event that can be asked about
 // Name. Anything we couldn't offer as one of the choices is left out.
 const TRY_MOVES = () => TR.STRIKE_MOVES.filter(m => !TR.EXCLUDED_MOVES.includes(m));
 const PEN_TYPES = ['Penalty Attack', 'Penalty Defence'];
-// kind: 'try' (guess the move), 'pen' (guess the reason), 'move' (a touch or
+// kind: 'try' (guess the move), 'pen' (guess the reason), 'turn' (guess the
+// turnover type), 'move' (a touch or
 // turnover tagged with the move it was running — guess that move).
 const MOVE_TYPES = ['Touch', 'Turnover'];
+// Kinds whose choices are the event type's own fixed list (8 reasons / turnover types), not moves.
+const FIXED_LIST = ['pen', 'turn'];
+// Turnovers that make a poor question: a 6th touch is just the count, 'Other' says nothing.
+const TURN_SKIP = ['6th Touch', 'Other'];
 function choicesFor(ev) {
-  if (ev.kind === 'pen') return (TR.MENU[ev.type] || []).slice();
+  if (FIXED_LIST.includes(ev.kind)) return (TR.MENU[ev.type] || []).slice();
   return TRY_MOVES();
 }
 
@@ -285,29 +291,33 @@ function ingest(rows) {
   rows.slice(1).forEach(r => {
     const game = r[c.g], type = (r[c.ty] || '').trim(), name = (r[c.nm] || '').trim();
     if (!game) return;
-    const kind = type === 'Try' ? 'try' : PEN_TYPES.includes(type) ? 'pen' : MOVE_TYPES.includes(type) ? 'move' : null;
-    if (!kind) return;
+    const kinds = type === 'Try' ? ['try'] : PEN_TYPES.includes(type) ? ['pen']
+      : type === 'Turnover' ? ['turn', 'move'] : type === 'Touch' ? ['move'] : [];
+    if (!kinds.length) return;
     const m = meta[game];
     if (!m || !TR.extractVideoId(m.youtubelink)) return;
     const secs = toSecs(r[c.t]);
-    if (isNaN(secs)) return;
-    // What the viewer is asked to name: a try's move is its Name, a penalty's
-    // reason is its Name, a touch or turnover carries the move in Strike Move.
-    const answer = kind === 'move' ? (c.sm >= 0 ? (r[c.sm] || '').trim() : '') : name;
-    const ev = { game, type, name, kind, answer, secs, timeStr: r[c.t] };
-    if (!choicesFor(ev).includes(answer) || answer === 'Other') return;
-    if (!TR.player.hasVideoAt(m, secs)) return;
-    pool.push(ev);
+    if (isNaN(secs) || !TR.player.hasVideoAt(m, secs)) return;
+    // What the viewer is asked to name: a try's move or a penalty's / turnover's
+    // type is its Name; a touch or turnover tagged with a move carries it in Strike Move.
+    kinds.forEach(kind => {
+      const answer = kind === 'move' ? (c.sm >= 0 ? (r[c.sm] || '').trim() : '') : name;
+      if (kind === 'turn' && TURN_SKIP.includes(answer)) return;
+      const ev = { game, type, name, kind, answer, secs, timeStr: r[c.t] };
+      if (!choicesFor(ev).includes(answer) || answer === 'Other') return;
+      pool.push(ev);
+    });
   });
 }
 
 function eligible() {
-  const on = { try: $('typeTry').checked, pen: $('typePen').checked, move: $('typeMove').checked };
+  const on = { try: $('typeTry').checked, pen: $('typePen').checked, turn: $('typeTurn').checked, move: $('typeMove').checked };
   return pool.filter(e => on[e.kind]);
 }
 function refreshSetup() {
   $('cntTry').textContent = `(${pool.filter(e => e.kind === 'try').length} with video)`;
   $('cntPen').textContent = `(${pool.filter(e => e.kind === 'pen').length} with video)`;
+  $('cntTurn').textContent = `(${pool.filter(e => e.kind === 'turn').length} with video)`;
   $('cntMove').textContent = `(${pool.filter(e => e.kind === 'move').length} with video)`;
   const n = eligible().length, btn = $('startBtn');
   btn.disabled = n === 0;
@@ -337,6 +347,8 @@ async function load() {
 }
 
 // ── Quiz state ──────────────────────────────────────────────────
+// One event can be asked two ways (a tagged turnover: its type or its move); a run uses each event once.
+const evKey = e => `${e.game}|${e.secs}|${e.type}`;
 let sound = true, playerNameUsed = '', typesUsed = '';
 let skipped = new Set();   // events swapped out as unusable — never offered again
 let clips = [], idx = 0, results = [], allowReplay = true;
@@ -350,12 +362,14 @@ function start() {
   try { localStorage.setItem('tr.vg.name', name); } catch (e) {}
   playerNameUsed = name;
   const want = Math.max(1, parseInt($('nVideos').value, 10) || 10);
-  clips = shuffle(eligible()).slice(0, want);
+  clips = [];
+  const seen = new Set();
+  for (const e of shuffle(eligible())) { if (clips.length >= want) break; if (!seen.has(evKey(e))) { seen.add(evKey(e)); clips.push(e); } }
   allowReplay = $('allowReplay').checked;
   PRE  = TR.player.clampWindow($('preSecs').value, 15);
   POST = TR.player.clampWindow($('postSecs').value, 5);
   skipped = new Set();
-  typesUsed = [$('typeTry').checked && 'Try', $('typePen').checked && 'Penalty', $('typeMove').checked && 'Touch/turnover move'].filter(Boolean).join(', ');
+  typesUsed = [$('typeTry').checked && 'Try', $('typePen').checked && 'Penalty', $('typeTurn').checked && 'Turnover', $('typeMove').checked && 'Touch/turnover move'].filter(Boolean).join(', ');
   sound = $('sound').checked;
   idx = 0; results = [];
   show('quiz');
@@ -431,13 +445,11 @@ function askQuestion() {
   answered = false;
   // Try: the right move plus 7 others. Penalty: its full list of 8 reasons.
   // The set is drawn once per clip; a review shows the same set, reshuffled.
-  if (!ev.optSet) ev.optSet = ev.kind !== 'pen'
+  if (!ev.optSet) ev.optSet = !FIXED_LIST.includes(ev.kind)
     ? [ev.answer, ...shuffle(TRY_MOVES().filter(m => m !== ev.answer)).slice(0, 7)]
     : choicesFor(ev);
   const opts = shuffle(ev.optSet);
-  $('question').textContent = ev.kind === 'try' ? 'Which move was this try scored from?'
-    : ev.kind === 'move' ? `Which move was being run when this ended in a ${ev.type === 'Touch' ? 'touch' : 'turnover'}?`
-    : `What was the ${ev.type === 'Penalty Attack' ? 'attack' : 'defence'} penalty for?`;
+  $('question').textContent = questionOf(ev);
   const box = $('opts');
   box.innerHTML = opts.map(o => `<button class="opt" data-v="${esc(o)}">${esc(o)}</button>`).join('');
   box.querySelectorAll('.opt').forEach(b => b.onclick = () => answer(b.dataset.v));
@@ -480,7 +492,8 @@ function dropCurrent() {
   const gone = clips[idx];
   results = results.filter(r => r.ev !== gone);
   skipped.add(gone);
-  const fresh = shuffle(eligible().filter(e => !clips.includes(e) && !skipped.has(e)))[0];
+  const used = new Set(clips.map(evKey));
+  const fresh = shuffle(eligible().filter(e => !used.has(evKey(e)) && ![...skipped].some(k => evKey(k) === evKey(e))))[0];
   if (fresh) clips[idx] = fresh;
   else {
     clips.splice(idx, 1);
@@ -557,8 +570,9 @@ async function loadBoard() {
 // ── Flagging ────────────────────────────────────────────────────
 // A flag is a report, not an edit: it goes to the _flags sheet and the admin
 // decides. Either way the clip leaves this quiz and a fresh one takes its place.
-const allAnswersFor = ev => ev.kind === 'pen' ? (TR.MENU[ev.type] || []).slice() : TR.STRIKE_MOVES.slice();
+const allAnswersFor = ev => FIXED_LIST.includes(ev.kind) ? (TR.MENU[ev.type] || []).slice() : TR.STRIKE_MOVES.slice();
 const questionOf = ev => ev.kind === 'try' ? 'Which move was this try scored from?'
+  : ev.kind === 'turn' ? 'What kind of turnover was this?'
   : ev.kind === 'move' ? `Which move was being run when this ended in a ${ev.type === 'Touch' ? 'touch' : 'turnover'}?`
   : `What was the ${ev.type === 'Penalty Attack' ? 'attack' : 'defence'} penalty for?`;
 let flagResume = false;
@@ -771,7 +785,7 @@ $('boardBack').onclick = () => show(boardFrom);
 $('boardRefresh').onclick = loadBoard;
 try { $('playerName').value = localStorage.getItem('tr.vg.name') || ''; } catch (e) {}
 $('againBtn').onclick = () => { show('setup'); refreshSetup(); };
-['typeTry', 'typePen', 'typeMove', 'nVideos'].forEach(id => $(id).addEventListener('input', refreshSetup));
+['typeTry', 'typePen', 'typeTurn', 'typeMove', 'nVideos'].forEach(id => $(id).addEventListener('input', refreshSetup));
 load();
 </script>
 </body>
