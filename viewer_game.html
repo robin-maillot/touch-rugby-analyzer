@@ -44,7 +44,8 @@
             clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 62% 50%, 100% 50%, 100% 100%, 62% 100%, 62% 50%); }
   .shield.off { display: none; }
   .overlay { position: absolute; inset: 0; z-index: 3; background: var(--bg); display: flex; flex-direction: column; justify-content: center; padding: 18px; overflow: auto; }
-  .overlay[hidden] { display: none; }
+  /* Any element with a display rule of its own (flex rows…) would otherwise ignore the hidden attribute. */
+  [hidden] { display: none !important; }
   .q { font-size: 1.05rem; font-weight: 600; margin-bottom: 12px; }
   .opts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
   @media (max-width: 720px) { .opts { grid-template-columns: repeat(2, 1fr); } }
@@ -373,9 +374,10 @@ function playClip(isReplay) {
   $('overlay').hidden = true;
   $('shield').classList.remove('off');
   $('status').textContent = isReplay ? 'Replaying…' : 'Watch carefully…';
-  answered = false;
+  // A replay after the reveal only re-watches: the answer stays locked.
+  if (!isReplay) answered = false;
   $('skipBtn').hidden = false;
-  $('swapBtn').hidden = false;
+  $('swapBtn').hidden = answered;
   stopPoll();
 
   let armed = false, begun = Date.now();
@@ -419,6 +421,7 @@ function finishClip() {
   $('shield').classList.remove('off');
   $('skipBtn').hidden = true;
   $('status').textContent = '';
+  if (answered) { $('overlay').hidden = false; finishing = false; return; }   // back to the revealed answer
   askQuestion();
   finishing = false;
 }
@@ -438,7 +441,7 @@ function askQuestion() {
   const box = $('opts');
   box.innerHTML = opts.map(o => `<button class="opt" data-v="${esc(o)}">${esc(o)}</button>`).join('');
   box.querySelectorAll('.opt').forEach(b => b.onclick = () => answer(b.dataset.v));
-  $('feedback').hidden = true;
+  $('feedback').hidden = true; $('fbMsg').textContent = '';
   $('replayRow').hidden = !allowReplay;
   $('overlay').hidden = false;
 }
@@ -454,7 +457,7 @@ function answer(choice) {
     if (b.dataset.v === ev.answer) b.classList.add('right');
     else if (b.dataset.v === choice) b.classList.add('wrong');
   });
-  $('replayRow').hidden = true;
+  $('replayRow').hidden = !allowReplay;   // still allowed after the reveal, to re-watch
   const msg = $('fbMsg');
   msg.className = 'msg ' + (ok ? 'ok' : 'ko');
   msg.textContent = ok ? '✓ Correct!' : `✗ It was: ${ev.answer}`;
