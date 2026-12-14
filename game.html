@@ -421,6 +421,8 @@
     <button class="t-btn" id="bNext"  onclick="stepEvent(1)" title="Next event" disabled>⏭</button>
     <button class="t-btn" id="bLoop"  onclick="toggleLoop()" title="Loop this event" disabled>⟲</button>
     <button class="t-btn" id="bRate"  onclick="cycleRate()" title="Playback speed" disabled>1×</button>
+    <button class="t-btn" id="bLinkNow"  onclick="copyLink('now')" title="Copy a YouTube link to the current moment" disabled>🔗</button>
+    <button class="t-btn" id="bLinkClip" onclick="copyLink('clip')" title="Copy a YouTube link to the start of this clip" disabled>🔗⇤</button>
     <button class="t-btn" id="bWin"   onclick="openSheet('window')" title="Seconds of video before and after each event">5/3</button>
   </div>
  </div>
@@ -924,7 +926,7 @@ function loadVideo(g){
   if(!TR.player.providerFor(m)){
     $('stageEmpty').style.display='flex';
     $('stageEmpty').textContent='This game has no video linked yet.';
-    ['bPlay','bBack','bBack1','bFwd','bRate','bZoom','bPrev','bNext','bLoop'].forEach(i=>$(i).disabled=true);
+    ['bPlay','bBack','bBack1','bFwd','bRate','bZoom','bPrev','bNext','bLoop','bLinkNow','bLinkClip'].forEach(i=>$(i).disabled=true);
     return;
   }
   $('stageEmpty').style.display='none';
@@ -932,7 +934,7 @@ function loadVideo(g){
   player=TR.player.create({provider:'youtube',container:$('ytZoom'),
     videoId:TR.extractVideoId(m.youtubelink),
     onReady(){ready=true;dur=player.getDuration()||0;
-      ['bPlay','bBack','bBack1','bFwd','bRate','bZoom','bPrev','bNext','bLoop'].forEach(i=>$(i).disabled=false);
+      ['bPlay','bBack','bBack1','bFwd','bRate','bZoom','bPrev','bNext','bLoop','bLinkNow','bLinkClip'].forEach(i=>$(i).disabled=false);
       if(pendingSeek!=null){player.seek(pendingSeek);player.play();pendingSeek=null}
       tick=setInterval(progress,250); paintMarks();},
     onStateChange(s){$('bPlay').textContent=s==='playing'?'⏸':'▶'}});
@@ -945,7 +947,7 @@ function clearVideo(){
   ready=false; dur=0; if(tick){clearInterval(tick);tick=null}
   $('stageEmpty').style.display='flex';
   $('stageEmpty').textContent='Pick a game, then tap any event to watch it';
-  ['bPlay','bBack','bBack1','bFwd','bRate','bZoom','bPrev','bNext','bLoop'].forEach(i=>$(i).disabled=true);
+  ['bPlay','bBack','bBack1','bFwd','bRate','bZoom','bPrev','bNext','bLoop','bLinkNow','bLinkClip'].forEach(i=>$(i).disabled=true);
   paintMarks();
 }
 
@@ -1056,6 +1058,21 @@ function progress(){
   $('tTime').innerHTML=`<b>${fmtS(t)}</b><span class="dur"> / ${fmtS(dur)}</span>`;
   const p=dur?Math.min(100,t/dur*100):0;
   $('scrubFill').style.width=p+'%'; $('scrubThumb').style.left=p+'%';
+}
+// Copies a YouTube deep link. 'now' = where the playhead is; 'clip' = where the
+// active event's window starts (event time minus the pre-roll). seekLink takes
+// GAME seconds, re-applies the game's video offset and subtracts a 5 s lookback,
+// so convert back from video time and add 5 to cancel that lookback.
+function copyLink(kind){
+  const m=meta[videoGame];
+  if(!m||!ready||!player)return;
+  const vt = kind==='clip' ? loopStart : player.getTime();
+  if(vt==null)return;
+  const url=TR.player.seekLink(m, vt-TR.player.videoTimeAt(m,0)+5);
+  const b=$(kind==='clip'?'bLinkClip':'bLinkNow');
+  const flash=t=>{const p=b.textContent;b.textContent=t;setTimeout(()=>{b.textContent=p},1500)};
+  if(!url){flash('✗');return}
+  navigator.clipboard.writeText(url).then(()=>flash('✓'),()=>{prompt('Copy this link:',url)});
 }
 function togglePlay(){if(!ready)return;player.isPaused()?player.play():player.pause()}
 function skip(d){if(!ready)return;player.seek(Math.max(0,(player.getTime()||0)+d))}
